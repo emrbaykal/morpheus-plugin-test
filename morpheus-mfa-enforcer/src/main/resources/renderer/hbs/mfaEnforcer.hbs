@@ -1,0 +1,152 @@
+{{!--
+  MFA Enforcer overlay.
+
+  Rendered ONLY when MfaEnforcerProvider.show() has already determined that
+  the current user is non-master-admin AND has 2FA disabled. Decision is
+  fully server-side, so this template just emits the visible overlay — no
+  client-side check, no /api/whoami fetch (which would fail with 401 anyway
+  because /api endpoints require an OAuth2 bearer token, not a session
+  cookie).
+
+  Self-contained: no external assets, no framework dependency. CSS is scoped
+  to #morpheus-mfa-enforcer-shield to avoid collisions with Morpheus's UI.
+  Inline <style>/<script> tags carry the Morpheus CSP nonce via {{nonce}}.
+--}}
+<div id="morpheus-mfa-enforcer-shield" role="dialog" aria-modal="true" aria-labelledby="mfa-enforcer-title">
+    <style nonce="{{nonce}}">
+        #morpheus-mfa-enforcer-shield {
+            position: fixed;
+            inset: 0;
+            z-index: 2147483647; /* sit above every Morpheus modal/dropdown */
+            background: rgba(15, 23, 42, 0.75);
+            backdrop-filter: blur(4px);
+            -webkit-backdrop-filter: blur(4px);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        }
+        #morpheus-mfa-enforcer-shield .mfa-card {
+            background: #ffffff;
+            color: #0f172a;
+            max-width: 480px;
+            width: calc(100% - 32px);
+            border-radius: 12px;
+            box-shadow: 0 24px 48px rgba(0, 0, 0, 0.35);
+            padding: 32px 28px;
+            text-align: center;
+        }
+        #morpheus-mfa-enforcer-shield .mfa-icon {
+            width: 56px;
+            height: 56px;
+            margin: 0 auto 16px;
+            border-radius: 50%;
+            background: #fef3c7;
+            color: #b45309;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 28px;
+            font-weight: 700;
+        }
+        #morpheus-mfa-enforcer-shield h1 {
+            margin: 0 0 8px;
+            font-size: 22px;
+            font-weight: 600;
+            color: #0f172a;
+        }
+        #morpheus-mfa-enforcer-shield p {
+            margin: 0 0 24px;
+            font-size: 14px;
+            line-height: 1.55;
+            color: #475569;
+        }
+        #morpheus-mfa-enforcer-shield .mfa-cta {
+            display: inline-block;
+            padding: 12px 24px;
+            border-radius: 8px;
+            border: 0;
+            background: #2563eb;
+            color: #ffffff;
+            font-weight: 600;
+            font-size: 14px;
+            cursor: pointer;
+            text-decoration: none;
+            transition: background 0.15s ease;
+        }
+        #morpheus-mfa-enforcer-shield .mfa-cta:hover,
+        #morpheus-mfa-enforcer-shield .mfa-cta:focus {
+            background: #1d4ed8;
+            outline: 2px solid #93c5fd;
+            outline-offset: 2px;
+        }
+        #morpheus-mfa-enforcer-shield .mfa-hint {
+            margin-top: 16px;
+            font-size: 12px;
+            color: #94a3b8;
+        }
+        /* Suppress underlying-page scroll while the overlay is mounted. */
+        body:has(#morpheus-mfa-enforcer-shield) {
+            overflow: hidden !important;
+        }
+    </style>
+
+    <div class="mfa-card">
+        <div class="mfa-icon" aria-hidden="true">!</div>
+        <h1 id="mfa-enforcer-title">Two-Factor Authentication Required</h1>
+        <p>
+            Your administrator requires every Morpheus user to enable
+            two-factor authentication (2FA) before continuing. Click below to
+            open your User Settings and complete the setup with your
+            authenticator app.
+        </p>
+        <a id="mfa-enforcer-cta" class="mfa-cta" href="{{userSettingsUrl}}" target="_top" rel="noopener">
+            Go to User Settings &rarr; Enable 2FA
+        </a>
+        <div class="mfa-hint">You will not be able to use Morpheus until 2FA is enabled.</div>
+    </div>
+</div>
+
+<script nonce="{{nonce}}">
+(function () {
+    'use strict';
+
+    var SETTINGS_PATH_PREFIX = '/user-settings';
+
+    // The user-settings page itself is where the user has to BE in order to
+    // enable 2FA. show() is called server-side on every page render and can't
+    // see the URL through the plugin SDK (MorpheusWebRequestService exposes
+    // nonce/locale/i18n only). So when we land on /user-settings we tear the
+    // overlay down here client-side — otherwise the user is staring at a
+    // modal that is also covering the very button they need to click.
+    var path = (window.location && window.location.pathname) || '';
+    var onSettings = (path === SETTINGS_PATH_PREFIX) ||
+                     (path.indexOf(SETTINGS_PATH_PREFIX + '/') === 0) ||
+                     (path.indexOf(SETTINGS_PATH_PREFIX + '?') === 0);
+    if (onSettings) {
+        var shield = document.getElementById('morpheus-mfa-enforcer-shield');
+        if (shield && shield.parentNode) {
+            shield.parentNode.removeChild(shield);
+        }
+        return;
+    }
+
+    // Morpheus's UI is partially a single-page app — its global click handler
+    // intercepts <a href> clicks for client-side routing. /user-settings is a
+    // legacy server-rendered page so the SPA router silently swallows the
+    // click. Override here: force a hard top-level navigation, bypassing any
+    // preventDefault() the host page may install.
+    var cta = document.getElementById('mfa-enforcer-cta');
+    if (!cta) { return; }
+    var target = cta.getAttribute('href') || SETTINGS_PATH_PREFIX;
+    cta.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        try {
+            window.top.location.assign(target);
+        } catch (e) {
+            window.location.assign(target);
+        }
+    }, true); // capture phase so we run before any host listener can preventDefault us.
+})();
+</script>

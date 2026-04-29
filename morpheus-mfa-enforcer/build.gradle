@@ -1,0 +1,129 @@
+plugins {
+    id 'java'
+    id 'groovy'
+    id 'maven-publish'
+    // Gradle 7.x-compatible shadow plugin (the older 'plugin-shadow 2.0.3' is Gradle 6.x only).
+    id 'com.github.johnrengelman.shadow' version '7.1.2'
+}
+
+group   = 'com.morpheusdata'
+// Bump on every revision so the operator can identify which build is loaded in Morpheus.
+//   1.0.0 — initial release
+//             - GlobalUIComponentProvider that exempts master-tenant admins
+//             - frontend JS calls /api/whoami; if isUsing2FA == false, renders
+//               full-screen overlay forcing the user to /user-settings
+//   1.0.1 — fix compile error: implement getMorpheus() and getPlugin() from
+//             the PluginProvider interface (Groovy doesn't auto-synthesize
+//             these from the field declarations the way it does in some
+//             other contexts).
+//   1.0.2 — fix runtime FileNotFoundException("hbs/mfaEnforcer"). The
+//             HandlebarsRenderer was being constructed without the
+//             "renderer" classpath prefix, so it looked for the template
+//             at the JAR root instead of under renderer/hbs/. Now matches
+//             AbstractReportProvider's pattern (lazy renderer + asset/i18n
+//             helpers + correct two-arg constructor).
+//   1.0.3 — fix silent CSP block: switch from implementing
+//             GlobalUIComponentProvider to extending the Morpheus-provided
+//             AbstractGlobalUIComponentProvider, which registers the
+//             {{nonce}} handlebars helper. Without it, our inline <style>
+//             and <script> tags rendered with nonce="" and were blocked by
+//             Morpheus's Content-Security-Policy with no visible error —
+//             plugin appeared inert.
+//   1.0.4 — replace client-side /api/whoami fetch with server-side DB read.
+//             /api/* endpoints require OAuth2 bearer auth (Morpheus auth
+//             docs explicitly say session cookie is not enough), so the
+//             browser fetch was returning 401 and triggering our fail-open
+//             branch. Now show() reads the user's 2FA flag directly from
+//             the user table via MorpheusReportService.getReadOnly-
+//             DatabaseConnection(); template is plain HTML/CSS, no JS.
+//   1.0.5 — diagnostic build: heavily logs every step in show() and
+//             isUsing2FA() at INFO level (every page render). Discovers
+//             the 2FA column name dynamically by querying
+//             information_schema.columns instead of hard-coding. This is
+//             needed because 1.0.4 silently fail-opened in production —
+//             we don't yet know whether morpheusContext.getReport() returns
+//             null in a GlobalUIComponentProvider context, or whether the
+//             column name is wrong, or some other path failure. The next
+//             test run + Morpheus server log will tell us exactly.
+//   1.0.6 — 1.0.4 testing confirmed: getReport() works, but neither
+//             'using_2_fa' nor 'using_2fa' exist on the user table.
+//             Strengthen 1.0.5's INFORMATION_SCHEMA discovery: more
+//             patterns (catches using_2_f_a etc.), prefer columns that
+//             look like a flag (skip *_secret/*_code/*_key), and as a
+//             last-resort dump the full user-table schema at WARN so the
+//             operator can identify the column.
+//   1.0.7 — 1.0.6 testing (Morpheus 8.x, build emr-lnx-console)
+//             confirmed the actual column name is 'is_using2fa'. Hard-code
+//             that as the primary path and keep INFORMATION_SCHEMA
+//             discovery as a fallback for future schema changes.
+//             Also fixes the CTA navigation: Morpheus's SPA-style click
+//             handler was intercepting the <a href="/user-settings"> click
+//             and silently swallowing it. Add target="_top" + a nonce-
+//             scoped capture-phase listener that calls window.top.location
+//             .assign() so the navigation always wins.
+//   1.0.8 — fix overlay-on-the-very-page-it-points-to bug. CTA now lands
+//             on /user-settings successfully, but the overlay re-rendered
+//             on top of THAT page too, hiding the ENABLE 2FA button. The
+//             plugin SDK's MorpheusWebRequestService doesn't expose the
+//             request path, so we can't decide server-side. Inline JS
+//             now checks window.location.pathname; if it starts with
+//             /user-settings, the overlay element is removed on load.
+//   1.0.9 — fix "Lock wait timeout exceeded" during login. show() runs on
+//             every page render, and each call SELECTed user.is_using2fa.
+//             Under InnoDB's default REPEATABLE READ isolation those
+//             read-only SELECTs took share locks that lingered until the
+//             connection was returned to the pool — long enough for the
+//             auth service's UPDATE of user.last_updated/login_attempts
+//             to time out with PessimisticLockException. Two-pronged fix:
+//               (a) explicit sql.commit() after the SELECT to release the
+//                   share lock immediately, and
+//               (b) a per-user-id ConcurrentHashMap cache (10s TTL) so
+//                   repeat renders skip the DB entirely.
+//             Also drops the steady-state log lines from INFO to DEBUG so
+//             the appliance log isn't flooded.
+//   1.0.10 — production cleanup pass:
+//              (a) cache the verified column name in a volatile static so
+//                  the "SELECT canonical FROM user WHERE 1=0" probe runs
+//                  once per JVM instead of every cache miss.
+//              (b) DB-read result log dropped to DEBUG.
+//             Steady state: zero log lines per page render, one SELECT per
+//             user per 10s. WARN/ERROR logs still fire on real problems.
+version = '1.0.10'
+
+sourceCompatibility = '11'
+targetCompatibility = '11'
+
+ext.isReleaseVersion = !version.endsWith("SNAPSHOT")
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // Morpheus Plugin API (compileOnly — Morpheus provides the runtime at load time).
+    compileOnly 'com.morpheusdata:morpheus-plugin-api:0.15.4'
+    compileOnly 'org.codehaus.groovy:groovy-all:3.0.11'
+    compileOnly 'io.reactivex.rxjava3:rxjava:3.1.5'
+    compileOnly 'org.slf4j:slf4j-api:1.7.26'
+}
+
+jar {
+    manifest {
+        attributes(
+            'Plugin-Class':   'com.morpheusdata.mfaenforcer.MfaEnforcerPlugin',
+            'Plugin-Version': archiveVersion.get()
+        )
+    }
+}
+
+// Mirror the same manifest on shadowJar (required for the fat JAR that Morpheus actually loads).
+shadowJar {
+    manifest {
+        attributes(
+            'Plugin-Class':   'com.morpheusdata.mfaenforcer.MfaEnforcerPlugin',
+            'Plugin-Version': archiveVersion.get()
+        )
+    }
+}
+
+tasks.assemble.dependsOn tasks.shadowJar
